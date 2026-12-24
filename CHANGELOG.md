@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- A process whose first job met an unreachable Redis queues the next ones once Redis is back. The `queue` container binding kept the first failed connection, so every later `enqueue` failed at once until the process restarted. A failed connection is now closed, and the next `enqueue` opens another one. `app.container.make("queue")` still returns one shared queue.
+
 ## [3.1.1] - 2026-11-15
 
 ### Fixed

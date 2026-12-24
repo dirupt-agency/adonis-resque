@@ -24,20 +24,26 @@ declare module "@adonisjs/core/types" {
 export default class ResqueProvider {
   command?: BaseCommand;
   /**
-   * The `queue` singleton once something resolved it. Shutdown only ends a queue that exists:
+   * The queue once something resolved it. Shutdown only ends a queue that exists:
    * resolving it there would open a Redis connection just to close it, and fail on the way when
    * Redis is down.
    */
   queue?: Queue;
+  /** The connection of the queue, in progress or established, that every resolution shares. */
+  private connecting?: Promise<Queue>;
   constructor(protected app: ApplicationService) {}
 
   async register() {
-    this.app.container.singleton("queue", async () => {
-      const jobs = await importAllJobs();
-      const queue = createQueue(jobs);
-      this.queue = queue;
-      await queue.connect();
-      return queue;
+    /**
+     * Not a container singleton: the container keeps the first failure of a singleton for good, so a
+     * process whose first job met an unreachable Redis would queue nothing until it restarts.
+     */
+    this.app.container.bind("queue", () => {
+      this.connecting ??= this.connectQueue().catch((error) => {
+        this.connecting = undefined;
+        throw error;
+      });
+      return this.connecting;
     });
     const emitter = await this.app.container.make("emitter");
     emitter.on("resque:failure", async (failure) => {
@@ -46,6 +52,20 @@ export default class ResqueProvider {
       }
       return failure.job.job.onFailure(failure);
     });
+  }
+
+  private async connectQueue(): Promise<Queue> {
+    const queue = createQueue(await importAllJobs());
+    this.queue = queue;
+    try {
+      await queue.connect();
+    } catch (error) {
+      // Left alone, the client of this attempt would keep reconnecting beside the next one.
+      queue.connection.redis?.disconnect();
+      this.queue = undefined;
+      throw error;
+    }
+    return queue;
   }
 
   async start() {
